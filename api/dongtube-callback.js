@@ -1,14 +1,12 @@
 // api/dongtube-callback.js
 // URL ini didaftarkan sebagai "Webhook URL" di halaman Profil pada dashboard
-// Dongtube Payment (payment.dongtube.cyou/profile). Dongtube kirim POST ke
-// sini otomatis begitu invoice QRIS LUNAS. Endpoint ini TIDAK dipanggil dari
-// browser — murni server-ke-server.
+// Dongtube Payment. Dongtube kirim POST ke sini otomatis begitu invoice QRIS
+// LUNAS. Endpoint ini TIDAK dipanggil dari browser, murni server-ke-server.
 //
 // Dongtube mengirim header X-Signature = sha256=HMAC-SHA256(body mentah, API Key).
-// Kita WAJIB verifikasi signature ini pakai BODY MENTAH (belum di-parse JSON),
-// makanya bodyParser bawaan Vercel dimatikan (lewat handler.config di bagian
-// paling bawah file ini — HARUS ditempel ke fungsi yang sama yang di-export,
-// bukan di-assign ke module.exports duluan, karena nanti ketimpa).
+// Signature diverifikasi pakai BODY MENTAH (belum di-parse JSON), makanya
+// bodyParser bawaan Vercel dimatikan lewat handler.config di bagian bawah
+// file ini. Config HARUS ditempel ke fungsi yang sama yang di-export.
 
 const crypto = require("crypto");
 const { getDb } = require("../lib/firebaseAdmin");
@@ -24,13 +22,13 @@ function readRawBody(req) {
 }
 
 function isValidSignature(rawBody, signatureHeader) {
-  if (!signatureHeader || !API_KEY) return { valid: false, expected: null };
+  if (!signatureHeader || !API_KEY) return false;
   const expected =
     "sha256=" + crypto.createHmac("sha256", API_KEY).update(rawBody).digest("hex");
   const a = Buffer.from(expected);
   const b = Buffer.from(signatureHeader);
-  if (a.length !== b.length) return { valid: false, expected };
-  return { valid: crypto.timingSafeEqual(a, b), expected };
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 async function handler(req, res) {
@@ -40,25 +38,14 @@ async function handler(req, res) {
     const rawBody = await readRawBody(req);
     const signature = req.headers["x-signature"];
 
-    // --- DIAGNOSTIK SEMENTARA ---
-    // Tidak membocorkan API key — cuma menampilkan hash yang dihitung vs
-    // yang diterima dari Dongtube, supaya kelihatan di Vercel Logs apakah
-    // cocok. Hapus blok ini kalau sudah yakin webhook jalan normal.
-    console.log("[dongtube-callback] Headers diterima:", JSON.stringify(req.headers));
-    console.log("[dongtube-callback] Body mentah diterima:", rawBody.slice(0, 500));
-    // --- END DIAGNOSTIK ---
-
-    const { valid, expected } = isValidSignature(rawBody, signature);
-
-    if (!valid) {
+    if (!isValidSignature(rawBody, signature)) {
       console.warn(
-        "[dongtube-callback] Signature TIDAK VALID. Diterima:",
-        signature || "(tidak ada header X-Signature)",
-        "| Dihitung (pakai DONGTUBE_API_KEY sebagai secret):",
-        expected || "(API_KEY kosong/tidak diset)"
+        "[dongtube-callback] Signature TIDAK VALID.",
+        signature ? "Header X-Signature ada tapi tidak cocok." : "Header X-Signature tidak ada.",
+        API_KEY ? "" : "DONGTUBE_API_KEY kosong/tidak diset."
       );
       console.warn(
-        "[dongtube-callback] Kalau kedua nilai di atas beda, kemungkinan besar Dongtube pakai 'Webhook Secret' TERPISAH dari API Key — cek dashboard Dongtube > Profil, apakah ada field secret khusus untuk webhook."
+        "[dongtube-callback] Kalau API Key sudah benar, cek dashboard Dongtube > Profil, apakah ada 'Webhook Secret' terpisah dari API Key."
       );
       return res.status(401).send("Invalid signature");
     }
@@ -85,8 +72,7 @@ async function handler(req, res) {
     const docRef = snap.docs[0].ref;
 
     if (status === "paid" || payload.event === "invoice.paid") {
-      // Pakai helper yang sama dengan jalur polling cadangan (lib/dongtube.js)
-      // supaya logikanya SAMA PERSIS di kedua jalur, tidak dobel-tulis.
+      // Helper yang sama dengan jalur polling cadangan (lib/dongtube.js)
       await markAccessPaid(db, docRef, paidAt);
       console.log("[dongtube-callback] Berhasil menandai paid:", invoiceId);
     }
@@ -98,10 +84,8 @@ async function handler(req, res) {
   }
 }
 
-// PENTING: config ditempel ke fungsi yang SAMA yang di-export, bukan
-// di-assign ke module.exports secara terpisah sebelum ini (itu bug-nya
-// yang kemarin — module.exports = handler di bawah akan MENIMPA apapun
-// yang sebelumnya nempel di module.exports, termasuk .config).
+// PENTING: config ditempel ke fungsi yang SAMA yang di-export. Jangan
+// di-assign ke module.exports terpisah sebelum ini, nanti ketimpa.
 handler.config = {
   api: { bodyParser: false }
 };
